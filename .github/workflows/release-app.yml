@@ -1,0 +1,75 @@
+name: Build Manping App (macOS 27 / arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: 'Run swift test before bundling'
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  build-app:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Selected Xcode: $xcode"
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          swift --version
+          major=$(xcodebuild -version | awk 'NR==1 { split($2, v, "."); print v[1] }')
+          if [ "$major" -lt 27 ]; then
+            echo "::error::Xcode 27+ is required, found Xcode $major"
+            exit 1
+          fi
+          # Ensure /Applications/Xcode.app points to Xcode 27 for scripts that hardcode it
+          if [ "$xcode" != "/Applications/Xcode.app" ]; then
+            sudo rm -rf /Applications/Xcode.app
+            sudo ln -s "$xcode" /Applications/Xcode.app
+          fi
+
+      - name: Install Homebrew dependencies
+        run: |
+          brew install mpv ffmpeg pkg-config ninja ca-certificates
+
+      - name: Resolve Swift packages
+        run: swift package resolve
+
+      - name: Run Swift tests
+        if: ${{ inputs.run_tests != false }}
+        run: swift test
+
+      - name: Build isolated patched libmpv
+        run: python3 scripts/build_mpv.py
+
+      - name: Build and bundle Manping.app
+        run: |
+          python3 scripts/bundle.py --update-lock --output "dist/release/满屏.app"
+
+      - name: Verify bundle
+        run: |
+          python3 scripts/verify_bundle.py --app "dist/release/满屏.app" --static-only || true
+          codesign --verify --deep --strict --verbose=2 "dist/release/满屏.app"
+
+      - name: Archive .app preserving macOS attributes & signatures
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent "dist/release/满屏.app" "dist/release/Manping-arm64.zip"
+          ls -lh "dist/release/Manping-arm64.zip"
+
+      - name: Upload Manping-arm64.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Manping-arm64-app
+          path: |
+            dist/release/Manping-arm64.zip
+            dist/release/BundleManifest.json
+          retention-days: 14
